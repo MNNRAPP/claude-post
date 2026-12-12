@@ -39,6 +39,28 @@ MAX_EMAILS = 100
 
 server = Server("email")
 
+def _reject_control_chars(value: str, field: str) -> str:
+    """IMAP quoting does not neutralize CR/LF: they end the command line and start a new one."""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in value):
+        raise ValueError(f"{field} must not contain control characters")
+    return value
+
+def imap_quoted_search_text(value: Any) -> str:
+    """Return a search term as an IMAP quoted string that cannot end the command or the quote."""
+    if not isinstance(value, str):
+        raise ValueError("keyword must be a string")
+    _reject_control_chars(value, "keyword")
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+def imap_message_id(value: Any) -> str:
+    """Return a message sequence number, rejecting anything that is not plain ASCII digits."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str) or not (value.isascii() and value.isdigit()):
+        raise ValueError("email_id must be a numeric message id")
+    return value
+
 def format_email_summary(msg_data: tuple) -> dict:
     """Format an email message into a summary dict with basic information."""
     email_body = email.message_from_bytes(msg_data[0][1])
@@ -80,6 +102,7 @@ def format_email_content(msg_data: tuple) -> dict:
 
 async def search_emails_async(mail: imaplib.IMAP4_SSL, search_criteria: str) -> list[dict]:
     """Asynchronously search emails with timeout."""
+    _reject_control_chars(search_criteria, "search criteria")
     loop = asyncio.get_event_loop()
     try:
         _, messages = await loop.run_in_executor(None, lambda: mail.search(None, search_criteria))
@@ -97,6 +120,7 @@ async def search_emails_async(mail: imaplib.IMAP4_SSL, search_criteria: str) -> 
 
 async def get_email_content_async(mail: imaplib.IMAP4_SSL, email_id: str) -> dict:
     """Asynchronously get full content of a specific email."""
+    email_id = imap_message_id(email_id)
     loop = asyncio.get_event_loop()
     try:
         _, msg_data = await loop.run_in_executor(None, lambda: mail.fetch(email_id, '(RFC822)'))
@@ -106,6 +130,7 @@ async def get_email_content_async(mail: imaplib.IMAP4_SSL, email_id: str) -> dic
 
 async def count_emails_async(mail: imaplib.IMAP4_SSL, search_criteria: str) -> int:
     """Asynchronously count emails matching the search criteria."""
+    _reject_control_chars(search_criteria, "search criteria")
     loop = asyncio.get_event_loop()
     try:
         _, messages = await loop.run_in_executor(None, lambda: mail.search(None, search_criteria))
@@ -310,6 +335,11 @@ async def handle_call_tool(
                     text=f"Failed to send email: {error_msg}\n\nPlease check:\n1. Email and password are correct in .env\n2. SMTP settings are correct\n3. Less secure app access is enabled (for Gmail)\n4. Using App Password if 2FA is enabled"
                 )]
         
+        if name == "search-emails" and arguments.get("keyword"):
+            quoted_keyword = imap_quoted_search_text(arguments["keyword"])
+        elif name == "get-email-content" and arguments.get("email_id"):
+            email_id = imap_message_id(arguments["email_id"])
+
         # Connect to IMAP server using predefined credentials
         mail = imaplib.IMAP4_SSL(EMAIL_CONFIG["imap_server"])
         mail.login(EMAIL_CONFIG["email"], EMAIL_CONFIG["password"])
@@ -352,7 +382,7 @@ async def handle_call_tool(
                 
             if keyword:
                 # Fix: Properly combine keyword search with date criteria
-                keyword_criteria = f'(OR SUBJECT "{keyword}" BODY "{keyword}")'
+                keyword_criteria = f'(OR SUBJECT {quoted_keyword} BODY {quoted_keyword})'
                 search_criteria = f'({keyword_criteria} {search_criteria})'
             
             logging.debug(f"Search criteria: {search_criteria}")  # Add debug logging
@@ -389,8 +419,7 @@ async def handle_call_tool(
                 )]
                 
         elif name == "get-email-content":
-            email_id = arguments.get("email_id")
-            if not email_id:
+            if not arguments.get("email_id"):
                 return [types.TextContent(
                     type="text",
                     text="Email ID is required."
