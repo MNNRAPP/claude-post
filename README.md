@@ -139,7 +139,7 @@ You can interact with your emails using natural language commands. Here are some
 - "I want to send an email to john@example.com"
 - "Send a meeting confirmation to team@company.com"
 
-Note: For security reasons, Claude will always show you the email details for confirmation before actually sending.
+Note: For security reasons, the server only sends an email after you approve it. `send-email` requires a one-time `approval` value that the host application obtains from `email_client.server.issue_send_approval(to, subject, content, cc)` once you have confirmed the exact recipients, subject, and content. The approval is not available as a tool, expires after five minutes, works once, and only covers the message you approved.
 
 ## Project Structure
 
